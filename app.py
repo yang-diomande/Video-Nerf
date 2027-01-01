@@ -20,7 +20,12 @@ if not ffmpeg_path:
     )
     st.stop()
 
-# 모바일에서 접어둘 수 있도록 설정을 expander에 배치
+# 세션 상태 초기화 (다운로드 버튼을 눌러도 결과가 사라지지 않게 저장)
+if "encoded_results" not in st.session_state:
+    st.session_state.encoded_results = []
+if "encoded_zip" not in st.session_state:
+    st.session_state.encoded_zip = None
+
 with st.expander("인코딩 설정", expanded=False):
     video_bitrate = st.text_input("비디오 비트레이트 (-b:v)", value="2883k")
     max_bitrate = st.text_input("최대 비트레이트 (-maxrate)", value="3200k")
@@ -33,7 +38,6 @@ with st.expander("인코딩 설정", expanded=False):
     audio_bitrate = st.text_input("오디오 비트레이트 (-b:a)", value="128k")
     audio_rate = st.selectbox("샘플레이트 (-ar)", options=["44100", "48000"], index=0)
 
-# 모바일 브라우저에서 갤러리/내 파일 선택창을 여는 업로더
 uploaded_files = st.file_uploader(
     "영상 선택 (갤러리 / 내 파일)",
     type=["mp4", "mov", "mkv", "avi", "webm"],
@@ -48,7 +52,11 @@ start_btn = st.button(
     disabled=not uploaded_files,
 )
 
+# 1) 인코딩 실행 (결과를 session_state에 저장)
 if start_btn and uploaded_files:
+    st.session_state.encoded_results = []
+    st.session_state.encoded_zip = None
+
     temp_root = Path(tempfile.mkdtemp(prefix="ffmpeg_mobile_"))
     input_dir = temp_root / "input"
     output_dir = temp_root / "output"
@@ -57,7 +65,7 @@ if start_btn and uploaded_files:
 
     total = len(uploaded_files)
     overall_bar = st.progress(0.0)
-    results: list[tuple[str, bytes, float, float, float]] = []
+    results = []
 
     for idx, uf in enumerate(uploaded_files, start=1):
         in_path = input_dir / uf.name
@@ -131,35 +139,44 @@ if start_btn and uploaded_files:
 
         overall_bar.progress(idx / total)
 
-    # 작업 끝난 임시 파일 정리
     shutil.rmtree(temp_root, ignore_errors=True)
 
+    # 세션 상태에 결과 저장
     if results:
-        st.divider()
-        st.subheader("다운로드")
-
-        # 1) 일괄 ZIP 다운로드
         zip_buf = io.BytesIO()
         with zipfile.ZipFile(zip_buf, "w", zipfile.ZIP_DEFLATED) as zf:
             for out_name, out_bytes, *_ in results:
                 zf.writestr(out_name, out_bytes)
-        zip_buf.seek(0)
+        st.session_state.encoded_results = results
+        st.session_state.encoded_zip = zip_buf.getvalue()
 
+# 2) 다운로드 영역 (if start_btn 바깥에 두어 개별 다운로드 후에도 화면 유지)
+if st.session_state.encoded_results:
+    results = st.session_state.encoded_results
+    st.divider()
+    st.subheader("다운로드")
+
+    if st.session_state.encoded_zip:
         st.download_button(
             label=f"전체 ZIP 다운로드 ({len(results)}개)",
-            data=zip_buf,
+            data=st.session_state.encoded_zip,
             file_name="encoded_videos.zip",
             mime="application/zip",
+            key="dl_all_zip",
             use_container_width=True,
         )
 
-        # 2) 개별 다운로드 (모바일에서 한 개만 저장할 때 편함)
-        for out_name, out_bytes, orig_mb, new_mb, ratio in results:
-            st.download_button(
-                label=f"{out_name} ({new_mb:.1f} MB, {ratio:.1f}%↓)",
-                data=out_bytes,
-                file_name=out_name,
-                mime="video/mp4",
-                key=f"dl_{out_name}",
-                use_container_width=True,
-            )
+    for idx, (out_name, out_bytes, orig_mb, new_mb, ratio) in enumerate(results):
+        st.download_button(
+            label=f"{out_name} ({orig_mb:.1f} MB → {new_mb:.1f} MB, {ratio:.1f}%↓)",
+            data=out_bytes,
+            file_name=out_name,
+            mime="video/mp4",
+            key=f"dl_{idx}_{out_name}",
+            use_container_width=True,
+        )
+
+    if st.button("결과 초기화", use_container_width=True):
+        st.session_state.encoded_results = []
+        st.session_state.encoded_zip = None
+        st.rerun()
